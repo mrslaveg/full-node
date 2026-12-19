@@ -10,7 +10,7 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 echo -e "${CYAN}=== Ультимативный скрипт настройки VPS ===${NC}"
-echo -e "${CYAN}=== Remnanode + Self-Steal + Beszel + UFW + Fail2ban + IPv6 off + BBR ===${NC}\n"
+echo -e "${CYAN}=== Remnanode + Self-Steal + FastConnect Node Agent + UFW + Fail2ban + IPv6 off + BBR ===${NC}\n"
 
 # ============================================================
 # 1. Проверка прав root
@@ -209,44 +209,30 @@ fi
 usermod -aG docker "$USERNAME"
 
 # ============================================================
-# 10. Beszel Agent
+# 10. FastConnect Node Agent
 # ============================================================
-echo -e "\n${GREEN}[7/11] Установка Beszel Agent...${NC}"
-
-# Спрашиваем данные у пользователя
-echo -e "${CYAN}Данные для Beszel Agent:${NC}"
-read -p "Введите Beszel Public Key: " BESZEL_KEY
-read -p "Введите Beszel Token: " BESZEL_TOKEN
-read -p "Введите Hub URL [https://beszel.technoblog.pro]: " BESZEL_HUB
-BESZEL_HUB=${BESZEL_HUB:-https://beszel.technoblog.pro}
-
-if [ -z "$BESZEL_KEY" ] || [ -z "$BESZEL_TOKEN" ]; then
-    echo -e "${YELLOW}Ключ или токен не введены. Beszel Agent пропускается.${NC}"
+echo -e "\n${GREEN}[7/11] Установка FastConnect Node Agent...${NC}"
+read -r -p "Введите server_address ноды (точно как в подписке): " NODE_KEY
+read -r -p "Введите имя ноды: " NODE_NAME
+read -r -s -p "Введите FASTCONNECT_NODE_AGENT_ENROLL_CODE: " ENROLL_CODE
+echo
+AGENT_OK=0
+if [ -n "$NODE_KEY" ] && [ -n "$NODE_NAME" ] && [ -n "$ENROLL_CODE" ]; then
+    AGENT_INSTALLER=$(mktemp)
+    if curl -fsSL https://api.fastconnect.su/api/v1/node-agent/install.sh -o "$AGENT_INSTALLER" &&
+        FASTCONNECT_NODE_AGENT_ENROLL_CODE="$ENROLL_CODE" bash "$AGENT_INSTALLER" --node-key "$NODE_KEY" --name "$NODE_NAME" </dev/tty &&
+        systemctl is-enabled --quiet fastconnect-node-agent.timer &&
+        systemctl is-active --quiet fastconnect-node-agent.timer; then
+        AGENT_OK=1
+        echo -e "${GREEN}[+] FastConnect Node Agent установлен.${NC}"
+    else
+        echo -e "${YELLOW}[!] Установка агента не подтверждена. Настройка ноды продолжается.${NC}"
+    fi
+    rm -f "$AGENT_INSTALLER"
 else
-    mkdir -p /opt/beszel-agent/beszel_agent_data
-
-    cat > /opt/beszel-agent/docker-compose.yml <<EOF
-services:
-  beszel-agent:
-    image: henrygd/beszel-agent
-    container_name: beszel-agent
-    restart: unless-stopped
-    network_mode: host
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./beszel_agent_data:/var/lib/beszel-agent
-    environment:
-      LISTEN: 45876
-      KEY: '${BESZEL_KEY}'
-      TOKEN: '${BESZEL_TOKEN}'
-      HUB_URL: '${BESZEL_HUB}'
-EOF
-
-    cd /opt/beszel-agent
-    docker compose pull
-    docker compose up -d
-    echo -e "${GREEN}[+] Beszel Agent успешно установлен и запущен.${NC}"
+    echo -e "${YELLOW}[!] Данные агента не заполнены. Установка пропущена.${NC}"
 fi
+unset ENROLL_CODE
 
 # ============================================================
 # 11. Remnanode
@@ -419,13 +405,6 @@ ufw allow from 89.127.203.170 \
     to any port 2222 proto tcp
 
 # ------------------------------------------------------------
-# Beszel Agent
-# ------------------------------------------------------------
-echo "[-] Разрешение Beszel Agent :45876 только для 217.177.44.148..."
-ufw allow from 217.177.44.148 \
-    to any port 45876 proto tcp
-
-# ------------------------------------------------------------
 # Включение UFW
 # ------------------------------------------------------------
 echo "[-] Включение UFW..."
@@ -497,17 +476,14 @@ docker ps --format \
     'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 # ------------------------------------------------------------
-# Beszel Agent
+# FastConnect Node Agent
 # ------------------------------------------------------------
-echo -e "\n${CYAN}--- Beszel Agent ---${NC}"
-docker ps \
-    --filter "name=beszel-agent" \
-    --format 'table {{.Names}}\t{{.Status}}'
-echo "--------------------------------------------------------"
-if ss -lnt | grep -q ':45876 '; then
-    echo -e "${GREEN}[+] Beszel Agent слушает порт 45876.${NC}"
+echo -e "\n${CYAN}--- FastConnect Node Agent ---${NC}"
+if [ "$AGENT_OK" -eq 1 ] && systemctl start fastconnect-node-agent.service; then
+    systemctl list-timers --all fastconnect-node-agent.timer
+    echo -e "${GREEN}[+] Первый запуск агента завершён.${NC}"
 else
-    echo -e "${YELLOW}[!] Beszel Agent не найден на порту 45876.${NC}"
+    echo -e "${YELLOW}[!] Мониторинг не подтверждён; проверьте fastconnect-node-agent.timer и журнал сервиса.${NC}"
 fi
 
 # ------------------------------------------------------------
@@ -534,7 +510,7 @@ echo -e "\n${CYAN}--- Открытые TCP/UDP порты ---${NC}"
 ss -lntup
 
 echo -e "\n${CYAN}========================================================${NC}"
-echo -e "${GREEN}       ВСЕ КОМПОНЕНТЫ НАСТРОЕНЫ И ЗАПУЩЕНЫ!${NC}"
+echo -e "${GREEN}       НАСТРОЙКА VPS ЗАВЕРШЕНА (см. проверки выше)${NC}"
 echo -e "${CYAN}========================================================${NC}"
 
 echo -e "\n${YELLOW}ВАЖНО:${NC}"
